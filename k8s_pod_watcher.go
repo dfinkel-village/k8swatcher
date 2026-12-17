@@ -208,7 +208,7 @@ type PodWatcher struct {
 
 // Logger implementations resemble the stdlogger interface.
 type Logger interface {
-	Printf(string, ...interface{})
+	Printf(string, ...any)
 }
 
 // NewPodWatcherOptions constructs a new PodWatcher with a potentially more
@@ -234,7 +234,7 @@ func NewPodWatcher(cs kubernetes.Interface, k8sNamespace, selector string, cbs .
 	return NewPodWatcherOptions(cs, k8sNamespace, k8smeta.ListOptions{LabelSelector: selector}, cbs...)
 }
 
-func (p *PodWatcher) logf(format string, args ...interface{}) {
+func (p *PodWatcher) logf(format string, args ...any) {
 	if p.Logger == nil {
 		return
 	}

@@ -66,7 +66,7 @@ type tbWrap struct {
 	tb testing.TB
 }
 
-func (tb *tbWrap) Printf(format string, args ...interface{}) {
+func (tb *tbWrap) Printf(format string, args ...any) {
 	tb.tb.Logf(format, args...)
 }
 
@@ -159,13 +159,11 @@ func TestListInitialPods(t *testing.T) {
 
 			}
 			wg := sync.WaitGroup{}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				for ev := range evCh {
 					seenPodNames[ev.name] = ev
 				}
-			}()
+			})
 
 			p := NewPodWatcher(cs, defaultNamespace, "app=fimbat", cb)
 			p.Logger = &tbWrap{tb: t}
@@ -406,13 +404,11 @@ func TestListWatchPods(t *testing.T) {
 				}
 			}
 			wg := sync.WaitGroup{}
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				for ev := range evCh {
 					seenPodNames[ev.name] = append(seenPodNames[ev.name], ev)
 				}
-			}()
+			})
 
 			p := NewPodWatcher(cs, "default", "app=fimbat", cb)
 			p.Logger = &tbWrap{tb: t}
