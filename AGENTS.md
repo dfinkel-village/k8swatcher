@@ -52,6 +52,57 @@
 - When iterating `initPods.Items` slices, index `&initPods.Items[i]` rather than taking the address of a copied range value variable.
 - `synthesizeEvent` compares `pod.Status` and `pod.ObjectMeta` with `reflect.DeepEqual` to suppress no-op `ModPod` events during resync.
 
+## Code Style & Conventions
+
+### Scope & Cleanliness
+
+- **Change only what the task requires.** No drive-by cleanups, reformatting, or unrelated refactors in a focused PR, even when the edit is an improvement. Land those separately. If you notice something worth fixing outside the scope, leave it alone or call it out; don't silently rewrite it.
+- **Strict file and function lengths:** keep non-test files under ~400 lines and functions under 60 lines (excluding large struct literals).
+- **Keep lines under 100 columns.**
+- **Give error (and similar) variables unique names when several share a scope** or live in an outer scope (e.g., `initErr`, `watchStartErr`, `resyncErr`): distinct names make an unused error a compile error rather than a silently shadowed one. Restrict the short name `err` to a single `if` block or the innermost scope.
+
+### Go Idioms
+
+- **Don't assign to a blank variable** (`_ = f()`) to discard a return.
+- **Use stdlib helpers instead of hand-rolling.** Build URLs and paths with `url.URL.JoinPath` / `url.JoinPath`, and use `strings.Cut`/`CutPrefix`/`CutSuffix`/`CutLast` over `strings.Index` et al.
+- **Pass and store values, not pointers, when copies are cheap and nothing mutates them.**
+- **Types implementing `fmt.Stringer` don't need an explicit `.String()`** in `fmt.Errorf`/`fmt.Printf`: use `%v` (`go vet` rejects `%s`/`%q` on non-string types).
+- **Compare against a zero-value literal, not a throwaway variable.**
+- **Search for an existing helper before writing one**, and inline trivial helpers (a single map lookup with a default or a one-use constant doesn't earn a name).
+- **Wrap errors with `%w` and name the failed step**, so each code path reads apart: `fmt.Errorf("failed to start watch: %w", watchStartErr)`.
+- **Prefer an enum or an explicit field to a bare `bool` parameter** or to a sentinel value.
+- **Don't add unused API surface.** No methods, functions, or exported symbols without a caller; minimal package surface beats symmetry for its own sake.
+- **Avoid exported mutable package vars as test seams.** Prefer an unexported field (with a `const` default) that tests set after construction.
+- **Prefer `go -C <dir>` and `go tool -C <dir>` over subshell `cd` chains**, which also lets commands match prefix-based allow-lists.
+- **Make error and test-failure messages say that something failed.** Prefix with `failed to …`, `invalid …`, etc., never a bare description, and include the index and value when parsing slices.
+- **Pre-allocate fixed-length slices with `make([]T, len)` and index directly** instead of `append`, and avoid extra copies like `slices.Concat` in loops. A loop that filters or deduplicates keeps `append`.
+- **Avoid quadratic membership checks.** Use a map or sort + `slices.BinarySearch` instead of `slices.Contains` in a loop.
+
+### Naming & Package Organization
+
+- **No cryptic abbreviations.** Name variables for what they hold.
+- **Don't export what doesn't need exporting.**
+- **Name structs for their contents.** A struct carrying live objects rather than plain scalar config is `…Params`, not `…Config`.
+
+### Import Aliases
+
+Import these Kubernetes packages under these standard aliases:
+
+| Package | Alias | Why |
+|---|---|---|
+| `k8s.io/api/<group>/<version>` | `<group><version>` (`corev1`, `appsv1`) | Kubernetes convention |
+| `k8s.io/apimachinery/pkg/apis/meta/v1` | `metav1` | Kubernetes convention |
+| `k8s.io/apimachinery/pkg/api/errors` | `apierrors` | Kubernetes convention |
+
+### Doc Comments (godoc)
+
+- **Wrap references to types, packages, and symbols in `[]`** so `go doc -http` renders cross-links, e.g., `[Watcher]`, `[corev1.Pod]`, `[metav1.ListOptions]`.
+- **Document the interface contract a method satisfies**, e.g., that a method implements `[PodEvent]` or `[Event]`.
+- **Mind comment line-wrapping.** Don't leave one or two orphan words on a line; start a new sentence on its own line when it reads awkwardly.
+- **Document every exported symbol**, and fix or delete comments a change makes stale.
+- **Comment the why, not the what.** Don't restate a name or type, don't enumerate things that will go stale, and don't point at "the other implementation".
+- **Keep a TODO out of the doc sentence**: put it after a blank `//` line.
+
 ## Verification & CI Checks
 
 Run all checks that CI enforces (see `.github/workflows/go.yml`) before finishing changes:
@@ -60,8 +111,9 @@ Run all checks that CI enforces (see `.github/workflows/go.yml`) before finishin
 # 1. Formatting (must produce no output)
 gofmt -l $(find . -name '*.go')
 
-# 2. Vet
+# 2. Vet & Go fix
 go vet ./...
+go fix ./...
 
 # 3. Staticcheck
 go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
@@ -75,6 +127,15 @@ go test -race -v -count 2 ./...
 
 ## Testing & Maintenance Guidelines
 
-- Keep tests hermetic without requiring a live Kubernetes cluster; use `k8s.io/client-go/kubernetes/fake`, `watch.NewRaceFreeFake()`, `watch.NewFakeWithChanSize(...)`, or the `dummyPods` / `fakeCoreK8sClient` test doubles in `k8s_pod_watcher_test.go`.
-- Use `tbWrap` as `PodWatcher.Logger` in tests so watcher logs route through `t.Logf`.
+- **Table-driven tests** for multiple input/output cases; they isolate cases and scope `err`.
+- **Don't write tests that can never fail** (e.g., comparing a type's zero values).
+- **Test internals in the same package** (`package k8swatcher`) unless specifically exercising the exported API.
+- **Failure reporting:** `panic` on invalid *test setup* (a test bug); `t.Fatal` when a test can't continue; `t.Error` otherwise.
+- **Accept `testing.TB` in test helpers** instead of `*testing.T`, and don't mark a helper that holds most of a test's assertions with `t.Helper()` (it hides which assertion failed).
+- **Call `t.Parallel()`** in blocking tests.
+- **Never sleep on the wall clock.** Use `testing/synctest` for timers and concurrency, and the Kubernetes watch API instead of polling loops.
+- **No `TestMain` or package-level setup.** Build fixtures in per-test helpers that register `t.Cleanup`, and use `t.Context()`.
+- **Compare structs with `cmp.Diff`** from `github.com/google/go-cmp` where available.
+- **Keep tests hermetic** without requiring a live Kubernetes cluster; use `k8s.io/client-go/kubernetes/fake`, `watch.NewRaceFreeFake()`, `watch.NewFakeWithChanSize(...)`, or the `dummyPods` / `fakeCoreK8sClient` test doubles in `k8s_pod_watcher_test.go`.
+- Pass `log.New(t.Output(), "", 0)` as `Logger` in tests so watcher logs route through `testing.TB.Output()`.
 - In `.github/workflows/`, pin GitHub Actions to full commit SHAs with a trailing version comment (e.g., `# v5`).
