@@ -1,4 +1,5 @@
 //   Copyright 2020 Vimeo
+//   Copyright 2026 VillageSQL Contributors
 //
 //   Licensed under the Apache License, Version 2.0 (the "License");
 //   you may not use this file except in compliance with the License.
@@ -16,14 +17,15 @@ package k8swatcher
 
 import (
 	"context"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
-	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	k8score "k8s.io/api/core/v1"
 	k8smeta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -60,14 +62,6 @@ func genPod(podName, podIP string, labels map[string]string, ready bool, phase k
 			Phase: phase,
 		},
 	}
-}
-
-type tbWrap struct {
-	tb testing.TB
-}
-
-func (tb *tbWrap) Printf(format string, args ...any) {
-	tb.tb.Logf(format, args...)
 }
 
 func TestListInitialPods(t *testing.T) {
@@ -165,8 +159,10 @@ func TestListInitialPods(t *testing.T) {
 				}
 			})
 
-			p := NewPodWatcher(cs, defaultNamespace, "app=fimbat", cb)
-			p.Logger = &tbWrap{tb: t}
+			p := NewPodWatcher(cs, defaultNamespace, PodWatcherOptions{
+				ListOptions: k8smeta.ListOptions{LabelSelector: "app=fimbat"},
+				Logger:      log.New(t.Output(), "", 0),
+			}, cb)
 			npods, vers, err := p.initialPods(context.Background())
 			if err != nil {
 				t.Fatalf("failed to pull initial set of pods: %s", err)
@@ -410,8 +406,10 @@ func TestListWatchPods(t *testing.T) {
 				}
 			})
 
-			p := NewPodWatcher(cs, "default", "app=fimbat", cb)
-			p.Logger = &tbWrap{tb: t}
+			p := NewPodWatcher(cs, "default", PodWatcherOptions{
+				ListOptions: k8smeta.ListOptions{LabelSelector: "app=fimbat"},
+				Logger:      log.New(t.Output(), "", 0),
+			}, cb)
 			runErr := make(chan error)
 			go func() {
 				err := p.Run(ctx)
@@ -762,7 +760,9 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar", continues: false},
+				&DeletePod{name: "foobar",
+					PrevDef:   genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning),
+					continues: false},
 			},
 		},
 		{
@@ -778,7 +778,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar", rv: "1"},
+				&DeletePod{name: "foobar", rv: "1",
+					PrevDef: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning)},
 			},
 		},
 		{
@@ -795,7 +796,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar", rv: "1"},
+				&DeletePod{name: "foobar", rv: "1",
+					PrevDef: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning)},
 			},
 		},
 		{
@@ -810,7 +812,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar"},
+				&DeletePod{name: "foobar",
+					PrevDef: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning)},
 			},
 		},
 		{
@@ -826,7 +829,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar"},
+				&DeletePod{name: "foobar",
+					PrevDef: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning)},
 			},
 		},
 		{
@@ -841,7 +845,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar"},
+				&DeletePod{name: "foobar",
+					PrevDef: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning)},
 			},
 		},
 		{
@@ -860,7 +865,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar", rv: "1"},
+				&DeletePod{name: "foobar", rv: "1",
+					PrevDef: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning)},
 			},
 		},
 		{
@@ -878,7 +884,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar", rv: "1"},
+				&DeletePod{name: "foobar", rv: "1",
+					PrevDef: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning)},
 			},
 		},
 		{
@@ -915,7 +922,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, false, k8score.PodRunning), continues: false},
 				&ModPod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
-					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: false},
+					Def:     genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning),
+					PrevDef: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, false, k8score.PodRunning), continues: false},
 			},
 		},
 		{
@@ -946,7 +954,8 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar2", IP: &net.IPAddr{IP: net.IPv4(10, 42, 43, 41)},
 					Def: genPod("foobar2", "10.42.43.41", map[string]string{"app": "fimbat"}, false, k8score.PodRunning), continues: false},
 				&ModPod{name: "foobar2", IP: &net.IPAddr{IP: net.IPv4(10, 42, 43, 41)},
-					Def: genPod("foobar2", "10.42.43.41", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: false},
+					Def:     genPod("foobar2", "10.42.43.41", map[string]string{"app": "fimbat"}, true, k8score.PodRunning),
+					PrevDef: genPod("foobar2", "10.42.43.41", map[string]string{"app": "fimbat"}, false, k8score.PodRunning), continues: false},
 			},
 		},
 	} {
@@ -1036,7 +1045,9 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 					cancel()
 				}
 			}
-			p := NewPodWatcher(&fakeCS, defaultNamespace, "app=fimbat", cb)
+			p := NewPodWatcher(&fakeCS, defaultNamespace, PodWatcherOptions{
+				ListOptions: k8smeta.ListOptions{LabelSelector: "app=fimbat"},
+			}, cb)
 
 			runErrCh := make(chan error, 1)
 			go func() {
@@ -1047,14 +1058,14 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				t.Errorf("run failed: %s", runErr)
 			}
 
-			if len(events) != len(tbl.expectedEvents) {
-				t.Fatalf("mismatched event-slice lengths: got %d; expected %d", len(events), len(tbl.expectedEvents))
-			}
-
-			for z, ev := range events {
-				if !reflect.DeepEqual(ev, tbl.expectedEvents[z]) {
-					t.Errorf("mismatched event %d; expected %+v; got %+v (types %[2]T vs %[3]T respectively)", z, tbl.expectedEvents[z], ev)
-				}
+			cmpOpts := cmp.AllowUnexported(
+				CreatePod{},
+				ModPod{},
+				DeletePod{},
+				InitialListComplete{},
+			)
+			if diff := cmp.Diff(tbl.expectedEvents, events, cmpOpts); diff != "" {
+				t.Errorf("mismatched events (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -1105,6 +1116,66 @@ func TestPodReady(t *testing.T) {
 			if ready := podIsReady(tbl.pod); tbl.expReady != ready {
 				t.Errorf("unexpected pod readiness: %t; expected %t", ready, tbl.expReady)
 
+			}
+		})
+	}
+}
+
+func TestListInitialPodsOptions(t *testing.T) {
+	t.Parallel()
+	pods := []runtime.Object{
+		genPod("running", "10.42.42.1", map[string]string{"app": "fimbat"}, true, k8score.PodRunning),
+		genPod("succeeded", "10.42.42.2", map[string]string{"app": "fimbat"}, false, k8score.PodSucceeded),
+		genPod("failed", "10.42.42.3", map[string]string{"app": "fimbat"}, false, k8score.PodFailed),
+	}
+
+	for _, tbl := range []struct {
+		name      string
+		opts      PodWatcherOptions
+		wantNames []string
+	}{
+		{
+			name: "default_skips_terminated",
+			opts: PodWatcherOptions{
+				ListOptions: k8smeta.ListOptions{LabelSelector: "app=fimbat"},
+			},
+			wantNames: []string{"running"},
+		},
+		{
+			name: "include_terminated_on_initial_list",
+			opts: PodWatcherOptions{
+				ListOptions:                    k8smeta.ListOptions{LabelSelector: "app=fimbat"},
+				IncludeTerminatedOnInitialList: true,
+			},
+			wantNames: []string{"failed", "running", "succeeded"},
+		},
+		{
+			name: "custom_initial_filter_overrides",
+			opts: PodWatcherOptions{
+				ListOptions:                    k8smeta.ListOptions{LabelSelector: "app=fimbat"},
+				IncludeTerminatedOnInitialList: true,
+				InitialFilter: func(pod *k8score.Pod) bool {
+					return pod.Status.Phase == k8score.PodFailed
+				},
+			},
+			wantNames: []string{"failed"},
+		},
+	} {
+		t.Run(tbl.name, func(t *testing.T) {
+			cs := fake.NewSimpleClientset(pods...)
+			var got []string
+			opts := tbl.opts
+			opts.Logger = log.New(t.Output(), "", 0)
+			pw := NewPodWatcher(cs, defaultNamespace, opts, func(_ context.Context, ev PodEvent) {
+				if cr, ok := ev.(*CreatePod); ok {
+					got = append(got, cr.PodName())
+				}
+			})
+			if _, _, initErr := pw.initialPods(t.Context()); initErr != nil {
+				t.Fatalf("failed initialPods: %v", initErr)
+			}
+			if diff := cmp.Diff(tbl.wantNames, got); diff != "" {
+				t.Errorf("mismatched initial pods (-want +got):\n%s", diff)
 			}
 		})
 	}

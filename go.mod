@@ -3,6 +3,7 @@ module github.com/vimeo/k8swatcher
 go 1.26.0
 
 require (
+	github.com/google/go-cmp v0.7.0
 	github.com/vimeo/go-retry v1.1.0
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
