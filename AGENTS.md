@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`k8swatcher` is a small, single-package Go library (`package k8swatcher`) that wraps Kubernetes `client-go` pod `List` and `Watch` calls with:
+`k8swatcher` is a small, single-package Go library (`package k8swatcher`) that wraps Kubernetes `client-go` `List` and `Watch` calls for Pods, PersistentVolumeClaims (PVCs), ConfigMaps, and arbitrary Kubernetes resources via an exported generic core with:
 - Initial state listing followed by continuous watching
 - Automatic reconnection with exponential backoff (`github.com/vimeo/go-retry`)
 - Recovery from HTTP 410 (`Gone`) stale `ResourceVersion` errors via full resynchronization and state-diff event synthesis
@@ -10,47 +10,57 @@
 
 ### Module & Compatibility Notes
 - **Module path**: `github.com/vimeo/k8swatcher` (in `go.mod`), Apache 2.0 licensed.
-- **Go version**: CI tests against Go 1.26 and 1.27; Go 1.26 features are allowed.
-- **Kubernetes dependencies**: `k8s.io/api`, `k8s.io/apimachinery`, and `k8s.io/client-go` are pinned to `v0.22.2`. Do not upgrade dependencies unless requested.
+- **Go version**: `go.mod` specifies `go 1.26.0`; CI tests against Go 1.26 and 1.27; Go 1.26 features are allowed.
+- **Kubernetes dependencies**: `k8s.io/api`, `k8s.io/apimachinery`, and `k8s.io/client-go` are at `v0.37.3`.
 
 ## Repository Layout
 
-- `k8s_pod_watcher.go`: Public API (`PodWatcher`, `NewPodWatcher`, `NewPodWatcherOptions`, `InitKubernetesInClusterClient`, `InitKubernetesExtraClusterClient`, `PodEvent` and concrete event types, `EventCallback`, `Logger`, `ResourceVersion`) and the `Run` / `initialPods` / `resync` / `watch` / `cbRunner` implementation.
-- `k8s_pod_tracker.go`: Unexported `podTracker` maintaining `lastStatus map[string]*k8score.Pod` and `lastVersion ResourceVersion` to diff pod state during resyncs (`recordEvent`, `synthesizeEvent`, `findRemoveDeadPods`).
-- `k8s_pod_watcher_test.go`: Table-driven tests covering initial listing (`TestListInitialPods`), list+watch+reconnect (`TestListWatchPods`), error recovery and 410 resyncs (`TestPodWatcherErrorRecovery`), and pod readiness (`TestPodReady`).
-- `k8s_pod_tracker_test.go`: Unit tests for `podTracker` dead-pod detection (`TestPodTrackerCreateDelete`).
+- `client.go`: Kubernetes client initialization helpers (`InitKubernetesInClusterClient`, `InitKubernetesExtraClusterClient`).
+- `events.go`: Shared `ResourceVersion`, generic `Event[T]` interface, `ResourceEventCallback[T]`, `CreateEvent[T]`, `ModEvent[T]`, `DeleteEvent[T]`, and `InitialListComplete`.
+- `tracker.go`: Unexported `resourceTracker[T]` maintaining `lastStatus map[string]T` and `lastVersion ResourceVersion` to diff state during resyncs (`recordEvent`, `synthesizeEvent`, `findRemoveDead`) using `semanticEqualIgnoreRV`.
+- `watcher.go`: Generic `Watcher[T]`, `WatcherOptions[T]`, `ListerWatcher[T]`, `ListerWatcherFuncs[T]`, `Logger`, `ErrResultsClosed`, and the `Run` / `initialList` / `resync` / `watch` / `cbRunner` implementation.
+- `k8s_pod_watcher.go`: Backwards-compatible `PodWatcher` thin wrapper around `Watcher[*corev1.Pod]`, `PodWatcherOptions` (including `IncludeTerminatedOnInitialList`), `PodListerWatcher`, `PodEvent`, `CreatePod`, `ModPod`, and `DeletePod`.
+- `k8s_pvc_watcher.go`: `PVCListerWatcher` and `NewPVCWatcher` returning `*Watcher[*corev1.PersistentVolumeClaim]`.
+- `k8s_configmap_watcher.go`: `ConfigMapListerWatcher` and `NewConfigMapWatcher` returning `*Watcher[*corev1.ConfigMap]`.
+- `tracker_test.go`: Unit tests for `resourceTracker` dead-resource detection and `synthesizeEvent` semantic equality.
+- `watcher_test.go`: Unit tests for generic `Watcher[T]` (`PrevDef`, `Continues()`, concurrent callbacks, startup error handling).
+- `k8s_pod_watcher_test.go`: Table-driven tests for `PodWatcher` initial listing, options, watch+reconnect, error recovery, and readiness.
+- `k8s_pvc_watcher_test.go`: Table-driven tests for `NewPVCWatcher` watch/reconnect and 410 resync semantic quantity equality.
+- `k8s_configmap_watcher_test.go`: Table-driven tests for `NewConfigMapWatcher` watch/reconnect and 410 resync `Data`/`BinaryData` diffs.
 - `.github/workflows/go.yml`: GitHub Actions CI running on `macOS-latest` and `ubuntu-latest` across Go `1.26` and `1.27`.
 
 ## Architecture & Key Invariants
 
 ### Callback Execution & Shutdown
-- During `initialPods` (at the beginning of `Run`), `CreatePod` events for existing non-terminated pods (skipping `PodFailed` and `PodSucceeded`) and the trailing `InitialListComplete` event are invoked **synchronously in-band** before callback goroutines are started.
-- After `initialPods`, `Run` launches one `cbRunner` goroutine per registered `EventCallback`, each fed by its own buffered channel (`2*npods + 32`).
+- During `initialList` (at the beginning of `Run`), `CreateEvent`s (filtered by `InitialFilter` if set; `PodWatcher` defaults to skipping `PodFailed` and `PodSucceeded` unless `IncludeTerminatedOnInitialList` is true) and the trailing `InitialListComplete` event are invoked **synchronously in-band** before callback goroutines are started.
+- After `initialList`, `Run` launches one `cbRunner` goroutine per registered callback, each fed by its own buffered channel (`2*nitems + 32`).
 - **Sequential guarantee**: A single callback is never invoked concurrently with itself (tests intentionally append to an unlocked slice under `-race` to enforce this), while multiple registered callbacks execute concurrently with each other.
 - On shutdown, `Run` closes all callback channels and waits on the `sync.WaitGroup` so every `cbRunner` finishes draining before `Run` returns.
+- `logger` is unexported on `Watcher` and `PodWatcher`; it is configured exclusively via the constructor options struct (`WatcherOptions.Logger` / `PodWatcherOptions.Logger`).
 
-### `PodEvent` & `Continues()` Contract
-- Concrete `PodEvent` implementations: `*CreatePod`, `*ModPod`, `*DeletePod`, and `*InitialListComplete`.
+### `Event` & `Continues()` Contract
+- Concrete `Event[T]` implementations: `*CreateEvent[T]`, `*ModEvent[T]`, `*DeleteEvent[T]`, and `*InitialListComplete` (`PodWatcher` translates these to `*CreatePod`, `*ModPod`, `*DeletePod`, and `*InitialListComplete`).
+- `ModEvent`, `DeleteEvent`, `ModPod`, and `DeletePod` carry `PrevDef` (the last-seen cached definition prior to the modification/deletion, or zero/nil if untracked).
 - `Continues() == true` indicates more events from the same `ResourceVersion` snapshot follow:
-  - Initial list: all `CreatePod` events have `continues: true`; `InitialListComplete` terminates the snapshot with `Continues() == false`.
-  - Resync: `podTracker.findRemoveDeadPods` runs before dispatching synthesized events so `continues` is `true` for every event except the final event in the resync batch (whether a synthesized `CreatePod`/`ModPod` or the last `DeletePod`).
+  - Initial list: all `CreateEvent` / `CreatePod` events have `continues: true`; `InitialListComplete` terminates the snapshot with `Continues() == false`.
+  - Resync: `resourceTracker.findRemoveDead` runs before dispatching synthesized events so `continues` is `true` for every event except the final event in the resync batch (whether a synthesized `CreateEvent`/`ModEvent` or the last `DeleteEvent`).
   - Live watch events always have `continues: false`.
-- If adding a new `PodEvent` implementation, update `setContinues` (which panics on unhandled types) and `podTracker.recordEvent` as appropriate.
+- If adding a new `Event` implementation, update `setEventContinues` (which panics on unhandled types) and `resourceTracker.recordEvent` as appropriate.
 
 ### Watch Lifecycle, Reconnects, and Resyncs
-- `podTracker` is accessed exclusively from the `Run` goroutine (no internal locking).
-- Watch stream closure (`ErrResultsClosed`) updates the watch `ResourceVersion` to the last seen pod version and reconnects with `retry.DefaultBackoff()`. Backoff resets if the previous watch ran longer than `backoffResetThreshold` (1 hour).
+- `resourceTracker` is accessed exclusively from the `Run` goroutine (no internal locking).
+- Watch stream closure (`ErrResultsClosed`) updates the watch `ResourceVersion` to the last seen object version and reconnects with `retry.DefaultBackoff()`. Backoff resets if the previous watch ran longer than `backoffResetThreshold` (1 hour).
 - `Watch()` startup errors:
-  - HTTP 410 (`k8serrors.APIStatus` with `Code == http.StatusGone`): triggers `resync()`.
-  - `net.OpError` (checked via `errors.As`): retries after backoff.
+  - HTTP 410 (`apierrors.APIStatus` with `Code == http.StatusGone`): triggers `resync()`, sleeps backoff, and retries `Watch()`.
+  - `net.OpError` (checked via `errors.AsType`): retries after backoff.
   - All other errors: returned immediately from `Run`.
-- Inline `watch.Error` events carrying `*k8smeta.Status` with `Code == http.StatusGone` stop the watch, drain `ResultChan()`, and trigger `resync()`.
-- Whenever stopping a watch early (`ctx.Done()` or `errVersionGone`), always call `podWatch.Stop()` and drain `resCh` to avoid leaking `client-go` watcher goroutines.
+- Inline `watch.Error` events carrying `*metav1.Status` with `Code == http.StatusGone` stop the watch, drain `ResultChan()`, and trigger `resync()`.
+- Whenever stopping a watch early (`ctx.Done()` or `errVersionGone`), always call `resWatch.Stop()` and drain `resCh` to avoid leaking `client-go` watcher goroutines.
 
-### Pod Readiness & Pointer Safety
+### Pod Readiness, Pointer Safety, and Resync Equality
 - `CreatePod.IsReady()` and `ModPod.IsReady()` delegate to `podIsReady`: returns `true` only when `Status.Phase == PodRunning`, `DeletionTimestamp == nil`, and `Status.Conditions` contains `PodReady` with `ConditionTrue`.
-- When iterating `initPods.Items` slices, index `&initPods.Items[i]` rather than taking the address of a copied range value variable.
-- `synthesizeEvent` compares `pod.Status` and `pod.ObjectMeta` with `reflect.DeepEqual` to suppress no-op `ModPod` events during resync.
+- `itemsToPtrs` converts `List` item slices into `[]*V` by indexing `&items[i]` rather than taking the address of a copied range value variable.
+- `semanticEqualIgnoreRV` (a copy of `apiequality.Semantic` with a custom `metav1.ObjectMeta` comparator ignoring `ResourceVersion`) is used by default during resync to suppress spurious `ModEvent` emissions; callers can override it via `EqualFunc`.
 
 ## Code Style & Conventions
 
