@@ -986,6 +986,7 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 						w   watch.Interface
 						err error
 					}{w: nil, err: wr.err}
+					continue
 				}
 				eventSlice := wr.watch[:]
 				// construct our fake watcher such that it has

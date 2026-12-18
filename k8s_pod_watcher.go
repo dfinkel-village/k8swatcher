@@ -421,21 +421,21 @@ func (p *PodWatcher) Run(ctx context.Context) error {
 		watchOpt.ResourceVersion = version
 		podWatch, watchStartErr := p.cs.CoreV1().Pods(p.k8sNamespace).Watch(ctx, watchOpt)
 		if watchStartErr != nil {
-			switch t := watchStartErr.(type) {
-			case k8serrors.APIStatus:
-				if t.Status().Code != http.StatusGone {
+			if apiStatus, ok := errors.AsType[interface {
+				error
+				k8serrors.APIStatus
+			}](watchStartErr); ok {
+				if apiStatus.Status().Code != http.StatusGone {
 					return fmt.Errorf("failed to startup watcher with status code %d: %w",
-						t.Status().Code, watchStartErr)
+						apiStatus.Status().Code, watchStartErr)
 				}
-			default:
-				noe := (*net.OpError)(nil)
-				if errors.As(watchStartErr, &noe) {
-					// If it's a connection error of some sort, we want to backoff and retry
-					if sleepBackoff() {
-						return nil
-					}
-					continue
+			} else if _, ok := errors.AsType[*net.OpError](watchStartErr); ok {
+				// If it's a connection error of some sort, we want to backoff and retry
+				if sleepBackoff() {
+					return nil
 				}
+				continue
+			} else {
 				return fmt.Errorf("failed to startup watcher: %w", watchStartErr)
 			}
 			switch resync() {
@@ -444,6 +444,10 @@ func (p *PodWatcher) Run(ctx context.Context) error {
 			case resyncContinueLoop:
 				continue
 			case resyncSuccess:
+				if sleepBackoff() {
+					return nil
+				}
+				continue
 			}
 		}
 
