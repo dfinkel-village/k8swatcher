@@ -689,7 +689,7 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 		{
 			name:           "none_exist",
 			listRets:       []listRetPI{},
-			expectedEvents: []PodEvent{&InitialListComplete{}},
+			expectedEvents: []PodEvent{&InitialListComplete{rv: "1"}},
 			watchRets:      []watchRet{{watch: []watchEvent{}}},
 		},
 		{
@@ -778,7 +778,7 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar"},
+				&DeletePod{name: "foobar", rv: "1"},
 			},
 		},
 		{
@@ -795,7 +795,7 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar"},
+				&DeletePod{name: "foobar", rv: "1"},
 			},
 		},
 		{
@@ -860,7 +860,7 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar"},
+				&DeletePod{name: "foobar", rv: "1"},
 			},
 		},
 		{
@@ -878,7 +878,7 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, true, k8score.PodRunning), continues: true},
 				&InitialListComplete{},
-				&DeletePod{name: "foobar"},
+				&DeletePod{name: "foobar", rv: "1"},
 			},
 		},
 		{
@@ -911,7 +911,7 @@ func TestPodWatcherErrorRecovery(t *testing.T) {
 						ready: true, phase: k8score.PodRunning}, eventType: watch.Modified},
 				}}},
 			expectedEvents: []PodEvent{
-				&InitialListComplete{},
+				&InitialListComplete{rv: "1"},
 				&CreatePod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
 					Def: genPod("foobar", "10.42.42.42", map[string]string{"app": "fimbat"}, false, k8score.PodRunning), continues: false},
 				&ModPod{name: "foobar", IP: &net.IPAddr{IP: net.IPv4(10, 42, 42, 42)},
